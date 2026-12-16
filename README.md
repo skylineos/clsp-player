@@ -13,6 +13,9 @@ An html5 CLSP video player.  CLSP is a proprietary near-real-time video streamin
   - [Tokenization](#tokenization)
     - [JWT](#jwt)
   - [Default Port](#default-port)
+- [HLS (fMP4) Streams](#hls-fmp4-streams)
+  - [Requirements](#requirements)
+  - [Behavior](#behavior)
 - [Installation](#installation)
   - [Via Yarn](#via-yarn)
   - [Via NPM](#via-npm)
@@ -94,6 +97,31 @@ The token is created by the stream manager. A shared secret exists between the s
 
 *Note* that many Skyline SFS production LTS deployments use a default port of `9001`.  To accomodate for this, you do not necessarilly need to append the port `9001` to every `clsp` url.  You can use the utility method `utils.setDefaultStreamPort`, which is documented below.
 
+
+## HLS (fMP4) Streams
+
+In addition to CLSP streams, the player can play a live HLS stream that is made of fragmented MP4 (fMP4 / CMAF) segments, for example from a [mediamtx](https://github.com/bluenviron/mediamtx) server.  Pass an `http://` or `https://` url where you would pass a `clsp://` url:
+
+`http://mediamtx-host:8888/frontyard/`
+
+If the url does not end in `.m3u8`, `index.m3u8` is appended to its path.  A url to a playlist, such as `https://example.com/live/cam1/index.m3u8`, is used as is.  The query string is kept.
+
+```js
+await iov.changeSrc('http://mediamtx-host:8888/frontyard/');
+```
+
+### Requirements
+
+* H.264 video in fMP4 segments, announced with `#EXT-X-MAP`.  MPEG-TS segments are not supported.
+* A single, muxed rendition.  Audio is not supported.  With multiple variants in a master playlist, the one with the highest bandwidth is played, and there is no adaptive bitrate switching.
+* The server must allow the page's origin via CORS (`Access-Control-Allow-Origin`).  The player makes plain `GET` requests without cookies, so a server that tracks sessions must be able to do so without them.  mediamtx does this by adding a `session` query parameter to the urls in its playlists, which the player preserves.
+* The player (re)starts at the entry playlist, since that is where such a session begins.
+
+### Behavior
+
+* Playback starts with the two newest segments (to leave a cushion against late segments), and the playlist is polled for new segments about every half of its target duration.
+* Segments are several seconds long, so the delay behind the live stream is at least a couple of segments, typically 8-12 seconds.  Low latency HLS (`EXT-X-PART`) is not supported.
+* If the player falls behind the playlist, it jumps to the newest segment.  If the playlist can't be fetched repeatedly, the session is gone (`401`/`403`/`404`), or the playlist stops advancing, the player is recreated, the same as when a CLSP connection is lost.
 
 ## Installation
 

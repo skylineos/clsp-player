@@ -37,6 +37,11 @@
 
 ## CLSP Player
 
+### Unreleased
+
+* add support for HLS (fMP4) sources, such as mediamtx, by passing an `http://` or `https://` url
+* `MSEWrapper` finds the `mfhd` of each fragment rather than assuming it starts at byte 20, so fragments preceded by other boxes such as `styp` are no longer corrupted
+
 ### v0.26.1 - 2026-11-19 - Recommended
 
 * restore TypeScript declaration validation by upgrading TypeScript to 5.9.3 and deduplicating `@types/estree`
