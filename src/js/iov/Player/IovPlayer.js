@@ -9,7 +9,6 @@ import MSEWrapper from './MSE/MSEWrapper';
 import MediaSourceWrapper from './MSE/MediaSourceWrapper';
 import StreamConfiguration from '../StreamConfiguration';
 import Conduit from '../../ClspClient/Conduit/Conduit';
-import HlsClient from '../Source/HlsClient';
 
 const DEFAULT_ENABLE_METRICS = false;
 const DEFAULT_SEGMENT_INTERVAL_SAMPLE_SIZE = 5;
@@ -105,13 +104,7 @@ export default class IovPlayer extends EventEmitter {
   isStopped = false;
 
   clspClientCount = 0;
-  // The client that receives the stream, which is either a ClspClient or an
-  // HlsClient, depending on the stream configuration
   clspClient = null;
-  // What the client's `play`, `stop`, `segmentUsed`, and `on` methods are
-  // called on.  For a ClspClient it's the Conduit, for an HlsClient it's the
-  // client itself.
-  transport = null;
   streamConfiguration = null;
   firstFrameShown = false;
   mseWrapper = null;
@@ -125,8 +118,6 @@ export default class IovPlayer extends EventEmitter {
   ENABLE_METRICS = DEFAULT_ENABLE_METRICS;
   SEGMENT_INTERVAL_SAMPLE_SIZE = DEFAULT_SEGMENT_INTERVAL_SAMPLE_SIZE;
   DRIFT_CORRECTION_CONSTANT = DEFAULT_DRIFT_CORRECTION_CONSTANT;
-  // Segments of buffer for HLS sources.  null means the HlsClient's default.
-  hlsBufferSegments = null;
 
   /**
    * @private
@@ -210,35 +201,17 @@ export default class IovPlayer extends EventEmitter {
       }
 
       this.clspClient = null;
-      this.transport = null;
 
-      if (this.streamConfiguration.isHls) {
-        this.clspClient = HlsClient.factory(
-          this.#generateClspClientLogId(),
-          this.clientId,
-          this.streamConfiguration,
-        );
-
-        if (this.hlsBufferSegments !== null && this.hlsBufferSegments !== undefined) {
-          this.clspClient.setBufferSegments(this.hlsBufferSegments);
-        }
-
-        this.transport = this.clspClient;
-      }
-      else {
-        this.clspClient = ClspClient.factory(
-          this.#generateClspClientLogId(),
-          this.clientId,
-          this.streamConfiguration,
-          this.containerElement,
-        );
-
-        this.transport = this.clspClient.conduit;
-      }
+      this.clspClient = ClspClient.factory(
+        this.#generateClspClientLogId(),
+        this.clientId,
+        this.streamConfiguration,
+        this.containerElement,
+      );
 
       // @todo - don't use the conduit events here
 
-      this.transport.on(ClspClient.events.RECONNECT_SUCCESS, async () => {
+      this.clspClient.conduit.on(ClspClient.events.RECONNECT_SUCCESS, async () => {
         this.logger.info('ClspClient reconnected, restarting...');
 
         // @todo - is there a more performant way to do this?
@@ -254,17 +227,17 @@ export default class IovPlayer extends EventEmitter {
         }
       });
 
-      this.transport.on(ClspClient.events.RECONNECT_FAILURE, ({ error }) => {
+      this.clspClient.conduit.on(ClspClient.events.RECONNECT_FAILURE, ({ error }) => {
         this.emit(IovPlayer.events.RECONNECT_FAILURE, { error });
       });
 
-      this.transport.on(ClspClient.events.ROUTER_EVENT_ERROR, ({ error }) => {
+      this.clspClient.conduit.on(ClspClient.events.ROUTER_EVENT_ERROR, ({ error }) => {
         this.emit(IovPlayer.events.ROUTER_EVENT_ERROR, { error });
       });
 
       // @todo - the intended resync logic doesn't currently work, so we have
       // to emit an error on successful resync to force a restart...
-      this.transport.on(ClspClient.events.RESYNC_STREAM_COMPLETE, (data) => {
+      this.clspClient.conduit.on(ClspClient.events.RESYNC_STREAM_COMPLETE, (data) => {
         this.logger.warn(`Resyncing stream ${data.streamName}...`);
 
         // spoofing an error...
@@ -277,17 +250,11 @@ export default class IovPlayer extends EventEmitter {
         // this.#reinitializeMseWrapper();
       });
 
-      this.transport.on(ClspClient.events.VIDEO_SEGMENT_RECEIVED, (data) => {
-        // The Conduit wraps the payload in the CLSP message, an HlsClient
-        // does not
-        this.#showVideoSegment(
-          data.clspMessage
-            ? data.clspMessage.payloadBytes
-            : data.payloadBytes,
-        );
+      this.clspClient.conduit.on(ClspClient.events.VIDEO_SEGMENT_RECEIVED, (data) => {
+        this.#showVideoSegment(data.clspMessage.payloadBytes);
       });
 
-      this.transport.on(ClspClient.events.IFRAME_DESTROYED_EXTERNALLY, () => {
+      this.clspClient.conduit.on(ClspClient.events.IFRAME_DESTROYED_EXTERNALLY, () => {
         if (this.isDestroyed) {
           this.logger.info('Iframe was destroyed externally while in process of destroying');
           return;
@@ -296,7 +263,7 @@ export default class IovPlayer extends EventEmitter {
         this.emit(IovPlayer.events.IFRAME_DESTROYED_EXTERNALLY);
       });
 
-      this.transport.on(ClspClient.events.JWT_AUTHORIZATION_FAILURE, (data) => {
+      this.clspClient.conduit.on(ClspClient.events.JWT_AUTHORIZATION_FAILURE, (data) => {
         this.emit(IovPlayer.events.JWT_AUTHORIZATION_FAILURE, { error: data.error, playerId: this.id });
       });
 
@@ -390,7 +357,7 @@ export default class IovPlayer extends EventEmitter {
       const {
         mimeCodec,
         moov,
-      } = await this.transport.play();
+      } = await this.clspClient.conduit.play();
 
       if (!MediaSourceWrapper.isMimeCodecSupported(mimeCodec)) {
         this.emit(IovPlayer.events.UNSUPPORTED_MIME_CODEC, {
@@ -442,7 +409,7 @@ export default class IovPlayer extends EventEmitter {
 
     try {
       try {
-        await this.transport.stop();
+        await this.clspClient.conduit.stop();
       }
       catch (error) {
         this.logger.error('failed to stop the clspClient');
@@ -513,12 +480,6 @@ export default class IovPlayer extends EventEmitter {
       this.logId,
       this.videoElement,
     );
-
-    // Segments from an HLS source are several seconds long, so the default
-    // limit on how long a segment can wait in the queue would discard them.
-    if (this.transport && this.transport.queueAgeLimitSeconds) {
-      this.mseWrapper.queueAgeLimitSeconds = this.transport.queueAgeLimitSeconds;
-    }
 
     this.mseWrapper.on(MSEWrapper.events.METRIC, ({ type, value }) => {
       this.#metric(type, value);
@@ -594,16 +555,9 @@ export default class IovPlayer extends EventEmitter {
       this.#metric('video.currentTime', this.videoElement.currentTime);
       this.#metric('video.drift', this.drift);
 
-      // A source that sends multi-second segments (HLS) provides its own
-      // threshold, because the interval between segments is not a good
-      // indicator of drift for it.
-      const driftThreshold = this.transport.driftThresholdSeconds ||
-        ((this.segmentIntervalAverage / 1000) + this.DRIFT_CORRECTION_CONSTANT);
-
-      if (this.drift > driftThreshold) {
+      if (this.drift > ((this.segmentIntervalAverage / 1000) + this.DRIFT_CORRECTION_CONSTANT)) {
         this.#metric('video.driftCorrection', 1);
-        // Some transports want to leave a cushion at the end of the buffer
-        this.videoElement.currentTime = info.bufferTimeEnd - (this.transport.liveEdgeOffsetSeconds || 0);
+        this.videoElement.currentTime = info.bufferTimeEnd;
       }
 
       if (this.videoElement.paused === true) {
@@ -671,12 +625,6 @@ export default class IovPlayer extends EventEmitter {
 
           try {
             this.mseWrapper.appendMoov(this.moov);
-
-            // Some transports (HLS) hold on to segments until the init
-            // segment has been appended
-            if (this.transport && this.transport.onReadyForSegments) {
-              this.transport.onReadyForSegments();
-            }
           }
           catch (error) {
             // internal error, this has been observed to happen the tab
@@ -764,7 +712,7 @@ export default class IovPlayer extends EventEmitter {
 
     try {
       this.mseWrapper.showVideoSegment(videoSegement);
-      this.transport.segmentUsed(videoSegement);
+      this.clspClient.conduit.segmentUsed(videoSegement);
     }
     catch (error) {
       // internal error, this has been observed to happen the tab
@@ -873,7 +821,6 @@ export default class IovPlayer extends EventEmitter {
     await this.clspClient.destroy();
 
     this.clspClient = null;
-    this.transport = null;
     // The caller must destroy the streamConfiguration
     this.streamConfiguration = null;
 

@@ -19,29 +19,17 @@ interface StreamConfigurationConfig {
   port: number;
   useSSL: boolean;
   tokenConfig: StreamConfigurationTokenConfig;
-  sourceType: 'clsp' | 'hls';
-  /** Only for `hls` sources: the url of the entry (master or media) playlist */
-  playlistUrl: string | null;
 }
 
 /**
  * Defined in /src/js/iov/StreamConfiguration.js
  */
 declare class StreamConfiguration {
-  static factory(streamName: string, host: string, port: number, useSSL: boolean, tokenConfig: StreamConfigurationTokenConfig, sourceOptions?: { sourceType?: 'clsp' | 'hls'; playlistUrl?: string | null }): StreamConfiguration;
+  static factory(streamName: string, host: string, port: number, useSSL: boolean, tokenConfig: StreamConfigurationTokenConfig): StreamConfiguration;
   static fromObject(config): StreamConfiguration;
   static isStreamConfiguration(target: any): boolean;
   static generateConfigFromUrl(url: string): StreamConfigurationConfig;
   static fromUrl(url): StreamConfiguration;
-  streamName: string;
-  host: string;
-  port: number;
-  useSSL: boolean;
-  /** `clsp` for clsp:// and clsps:// urls, `hls` for http:// and https:// urls */
-  sourceType: 'clsp' | 'hls';
-  /** Only for `hls` sources: the url of the entry (master or media) playlist */
-  playlistUrl: string | null;
-  isHls: boolean;
   protocol: string;
   url: string;
   clone(streamConfiguration: StreamConfiguration): StreamConfiguration;
@@ -55,10 +43,6 @@ declare class StreamConfiguration {
  */
 export class Iov {
   on(eventName: string, handler: Function);
-  /**
-   * @param url a `clsp://` or `clsps://` url, an `http://` or `https://` url of
-   * an HLS (fMP4) source, or a StreamConfiguration
-   */
   changeSrc(url: string | StreamConfiguration): Promise<void>;
   stop():Promise<void>;
   restart():Promise<void>;
@@ -80,12 +64,6 @@ interface IovCreateConfig {
   videoElement: HTMLElement,
   containerElementId: string,
   containerElement: HTMLElement,
-  /**
-   * Only for HLS (`http://` / `https://`) sources: how many of the newest
-   * segments to start with, which is the buffer against late segments and also
-   * the delay behind live.  More is more resilient.  Defaults to 3.
-   */
-  hlsBufferSegments?: number,
 }
 
 /**
