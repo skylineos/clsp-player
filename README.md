@@ -15,6 +15,7 @@ An html5 CLSP video player.  CLSP is a proprietary near-real-time video streamin
   - [Default Port](#default-port)
 - [HLS (fMP4) Streams](#hls-fmp4-streams)
   - [Requirements](#requirements)
+  - [Audio](#audio)
   - [Behavior](#behavior)
 - [Installation](#installation)
   - [Via Yarn](#via-yarn)
@@ -113,9 +114,17 @@ await iov.changeSrc('http://mediamtx-host:8888/frontyard/');
 ### Requirements
 
 * H.264 video in fMP4 segments, announced with `#EXT-X-MAP`.  MPEG-TS segments are not supported.
-* A single, muxed rendition.  Audio is not supported.  With multiple variants in a master playlist, the one with the highest bandwidth is played, and there is no adaptive bitrate switching.
+* A single video rendition.  With multiple variants in a master playlist, the one with the highest bandwidth is played, and there is no adaptive bitrate switching.
 * The server must allow the page's origin via CORS (`Access-Control-Allow-Origin`).  The player makes plain `GET` requests without cookies, so a server that tracks sessions must be able to do so without them.  mediamtx does this by adding a `session` query parameter to the urls in its playlists, which the player preserves.
 * The player (re)starts at the entry playlist, since that is where such a session begins.
+
+### Audio
+
+Audio is played if the stream has it, either muxed into the video segments, or as a separate audio rendition (`#EXT-X-MEDIA:TYPE=AUDIO`), which is how mediamtx publishes it.  A separate audio rendition must be fMP4 too (e.g. AAC), and its segments must have the same media sequence numbers as the video segments, which is the case when the server cuts them together.  If there are several audio renditions in the variant's group, the default one is played.
+
+* **The video element is muted.**  The player mutes it, as browsers only allow muted video to autoplay.  To hear the audio, unmute it, which browsers only allow after the user has interacted with the page, e.g. `videoElement.muted = false` in a click handler.
+* The video and audio are combined into a single stream in the browser (so that one `SourceBuffer` plays both), without changing their timestamps.
+* To play only the video of a stream that has audio, set `ENABLE_AUDIO = false` on the `HlsClient` before it plays.
 
 ### Behavior
 

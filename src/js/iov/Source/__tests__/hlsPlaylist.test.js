@@ -1,9 +1,11 @@
 import {
   buildMimeCodec,
+  getAacCodecFromInitSegment,
   getAvcCodecFromInitSegment,
   parseAttributes,
   parsePlaylist,
   resolveUri,
+  selectAudioRendition,
   selectVariant,
 } from '../hlsPlaylist';
 
@@ -66,6 +68,7 @@ describe('hlsPlaylist', () => {
           bandwidth: 4528868,
           codecs: 'avc1.4d0029',
           resolution: '1280x960',
+          audioGroup: null,
         },
       ]);
     });
@@ -161,6 +164,119 @@ describe('hlsPlaylist', () => {
 
     it('returns null without an avcC box', () => {
       expect(getAvcCodecFromInitSegment(new Uint8Array(32))).toBeNull();
+    });
+  });
+
+  describe('audio renditions', () => {
+    // As served by mediamtx
+    const MASTER_WITH_AUDIO = `#EXTM3U
+#EXT-X-VERSION:10
+#EXT-X-INDEPENDENT-SEGMENTS
+
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="audio2",AUTOSELECT=YES,DEFAULT=YES,URI="audio2_stream.m3u8?session=abc"
+
+#EXT-X-STREAM-INF:BANDWIDTH=242273,CODECS="avc1.64001e,mp4a.40.2",RESOLUTION=640x360,FRAME-RATE=25.000,AUDIO="audio"
+video1_stream.m3u8?session=abc
+`;
+
+    it('are parsed from a master playlist', () => {
+      const playlist = parsePlaylist(MASTER_WITH_AUDIO, 'http://host:8888/cam/index.m3u8');
+
+      expect(playlist.isMaster).toBe(true);
+      expect(playlist.variants).toHaveLength(1);
+      expect(playlist.variants[0].audioGroup).toBe('audio');
+      expect(playlist.variants[0].codecs).toBe('avc1.64001e,mp4a.40.2');
+      expect(playlist.mediaRenditions).toEqual([
+        {
+          type: 'AUDIO',
+          groupId: 'audio',
+          name: 'audio2',
+          uri: 'http://host:8888/cam/audio2_stream.m3u8?session=abc',
+          isDefault: true,
+          isAutoSelect: true,
+          language: null,
+        },
+      ]);
+    });
+
+    it('are selected by the variant\'s audio group, preferring the default', () => {
+      const variant = {
+        audioGroup: 'aud',
+      };
+      const renditions = [
+        {
+          type: 'AUDIO',
+          groupId: 'other',
+          uri: 'other',
+          isDefault: true,
+        },
+        {
+          type: 'AUDIO',
+          groupId: 'aud',
+          uri: 'first',
+          isDefault: false,
+          isAutoSelect: false,
+        },
+        {
+          type: 'AUDIO',
+          groupId: 'aud',
+          uri: 'auto',
+          isDefault: false,
+          isAutoSelect: true,
+        },
+        {
+          type: 'AUDIO',
+          groupId: 'aud',
+          uri: 'default',
+          isDefault: true,
+        },
+        {
+          type: 'SUBTITLES',
+          groupId: 'aud',
+          uri: 'subs',
+          isDefault: true,
+        },
+        {
+          type: 'AUDIO',
+          groupId: 'aud',
+          uri: null,
+          isDefault: true,
+        },
+      ];
+
+      expect(selectAudioRendition(renditions, variant).uri).toBe('default');
+      expect(selectAudioRendition(renditions.filter((r) => r.uri !== 'default'), variant).uri).toBe('auto');
+      expect(selectAudioRendition(renditions.filter((r) => ![
+        'default',
+        'auto',
+      ].includes(r.uri)), variant).uri).toBe('first');
+    });
+
+    it('are not selected for a variant without audio', () => {
+      expect(selectAudioRendition([
+        {
+          type: 'AUDIO',
+          groupId: 'a',
+          uri: 'x',
+        },
+      ], { audioGroup: null })).toBeNull();
+      expect(selectAudioRendition([], { audioGroup: 'a' })).toBeNull();
+    });
+
+    it('getAacCodecFromInitSegment() finds an mp4a box', () => {
+      expect(getAacCodecFromInitSegment(new Uint8Array([
+        0,
+        0,
+        0,
+        8,
+        0x6d,
+        0x70,
+        0x34,
+        0x61,
+        0,
+        0,
+      ]))).toBe('mp4a.40.2');
+      expect(getAacCodecFromInitSegment(new Uint8Array(32))).toBeNull();
     });
   });
 

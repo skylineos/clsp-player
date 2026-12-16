@@ -1,5 +1,12 @@
 import HlsClient from '../HlsClient';
 import StreamConfiguration from '../../StreamConfiguration';
+import { readBoxes } from '../mp4Merge';
+import {
+  AAC_SAMPLE_ENTRY,
+  AVC_SAMPLE_ENTRY,
+  initSegment,
+  mediaSegment,
+} from './mp4Fixtures';
 
 const BASE = 'http://host:8888/frontyard';
 
@@ -8,18 +15,18 @@ const MASTER = `#EXTM3U
 video1_stream.m3u8?session=abc
 `;
 
-function mediaPlaylist (firstSequence, count) {
+function mediaPlaylist (firstSequence, count, prefix = '', initName = 'init.mp4') {
   const lines = [
     '#EXTM3U',
     '#EXT-X-VERSION:10',
     '#EXT-X-TARGETDURATION:4',
     `#EXT-X-MEDIA-SEQUENCE:${firstSequence}`,
-    '#EXT-X-MAP:URI="init.mp4?session=abc"',
+    `#EXT-X-MAP:URI="${initName}?session=abc"`,
   ];
 
   for (let i = 0; i < count; i++) {
     lines.push('#EXTINF:3.7,');
-    lines.push(`seg${firstSequence + i}.mp4?session=abc`);
+    lines.push(`${prefix}seg${firstSequence + i}.mp4?session=abc`);
   }
 
   return lines.join('\n');
@@ -500,6 +507,235 @@ describe('HlsClient', () => {
     client.FAILURE_DELAY = 5;
 
     await expect(client.play()).rejects.toThrow(/before initializing/);
+  });
+
+  describe('with a separate audio rendition', () => {
+    const MASTER_WITH_AUDIO = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="a",DEFAULT=YES,URI="audio_stream.m3u8?session=abc"
+#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.64001e,mp4a.40.2",AUDIO="audio"
+video1_stream.m3u8?session=abc
+`;
+
+    function respondWithAudio (videoFirst, videoCount, audioFirst, audioCount) {
+      respond('index.m3u8', ok(MASTER_WITH_AUDIO));
+      respond('video1_stream.m3u8?session=abc', ok(mediaPlaylist(videoFirst, videoCount)));
+      respond('audio_stream.m3u8?session=abc', ok(mediaPlaylist(audioFirst, audioCount, 'a', 'ainit.mp4')));
+      respond('init.mp4?session=abc', ok(initSegment(1, AVC_SAMPLE_ENTRY).buffer));
+      respond('ainit.mp4?session=abc', ok(initSegment(1, AAC_SAMPLE_ENTRY).buffer));
+
+      for (let i = 0; i < 40; i++) {
+        respond(`seg${i}.mp4?session=abc`, ok(mediaSegment(1, i, [
+          i,
+        ]).buffer));
+        respond(`aseg${i}.mp4?session=abc`, ok(mediaSegment(1, i, [
+          100 + i,
+        ]).buffer));
+      }
+    }
+
+    function trackIds (segment) {
+      return readBoxes(segment)
+        .filter((box) => box.type === 'moof')
+        .map((moof) => {
+          const traf = readBoxes(segment, moof.start + 8, moof.end).find((box) => box.type === 'traf');
+          const tfhd = readBoxes(segment, traf.start + 8, traf.end).find((box) => box.type === 'tfhd');
+
+          return ((segment[tfhd.start + 12] << 24) | (segment[tfhd.start + 13] << 16) |
+            (segment[tfhd.start + 14] << 8) | segment[tfhd.start + 15]) >>> 0;
+        });
+    }
+
+    function mdatPayloads (segment) {
+      return readBoxes(segment)
+        .filter((box) => box.type === 'mdat')
+        .map((mdat) => Array.from(segment.slice(mdat.start + 8, mdat.end)));
+    }
+
+    it('plays the audio with the video, with the codecs of both and one init segment', async () => {
+      respondWithAudio(10, 3, 10, 3);
+
+      await client.initialize();
+
+      const { mimeCodec, moov } = await client.play();
+
+      expect(mimeCodec).toBe('video/mp4; codecs="avc1.64001e,mp4a.40.2"');
+      expect(readBoxes(moov).map((box) => box.type)).toEqual([
+        'ftyp',
+        'moov',
+      ]);
+
+      const moovBox = readBoxes(moov)[1];
+
+      expect(readBoxes(moov, moovBox.start + 8, moovBox.end).filter((box) => box.type === 'trak')).toHaveLength(2);
+      expect(requested).toContain(`${BASE}/audio_stream.m3u8?session=abc`);
+      expect(requested).toContain(`${BASE}/ainit.mp4?session=abc`);
+    });
+
+    it('emits each video segment followed by the audio segment of the same time, as the second track', async () => {
+      respondWithAudio(10, 3, 10, 3);
+
+      await client.initialize();
+      await client.play();
+      client.onReadyForSegments();
+
+      await waitFor(() => received.length === 1);
+
+      const segment = new Uint8Array(received[0]);
+
+      expect(readBoxes(segment).map((box) => box.type)).toEqual([
+        'moof',
+        'mdat',
+        'moof',
+        'mdat',
+      ]);
+      expect(trackIds(segment)).toEqual([
+        1,
+        2,
+      ]);
+      expect(mdatPayloads(segment)).toEqual([
+        [
+          12,
+        ],
+        [
+          112,
+        ],
+      ]);
+    });
+
+    it('starts with the audio and video segments of the same sequence number', async () => {
+      client.START_SEGMENT_COUNT = 2;
+      respondWithAudio(10, 3, 10, 3);
+
+      await client.initialize();
+      await client.play();
+      client.onReadyForSegments();
+
+      await waitFor(() => received.length === 2);
+
+      expect(received.map((segment) => mdatPayloads(new Uint8Array(segment)))).toEqual([
+        [
+          [
+            11,
+          ],
+          [
+            111,
+          ],
+        ],
+        [
+          [
+            12,
+          ],
+          [
+            112,
+          ],
+        ],
+      ]);
+    });
+
+    it('waits for the audio playlist to catch up with the video playlist', async () => {
+      // The video has segment 12, but the audio does not have it yet
+      respondWithAudio(10, 3, 9, 3);
+
+      await client.initialize();
+      await client.play();
+      client.onReadyForSegments();
+
+      await waitFor(() => received.length === 1);
+
+      expect(mdatPayloads(new Uint8Array(received[0]))).toEqual([
+        [
+          11,
+        ],
+        [
+          111,
+        ],
+      ]);
+
+      await sleep(80);
+
+      // Still waiting for the audio of 12, and its video was not fetched
+      expect(received).toHaveLength(1);
+      expect(requested).not.toContain(`${BASE}/seg12.mp4?session=abc`);
+
+      // The audio playlist now has it
+      respond('audio_stream.m3u8?session=abc', ok(mediaPlaylist(10, 3, 'a', 'ainit.mp4')));
+
+      await waitFor(() => received.length === 2);
+
+      expect(mdatPayloads(new Uint8Array(received[1]))).toEqual([
+        [
+          12,
+        ],
+        [
+          112,
+        ],
+      ]);
+    });
+
+    it('plays a video segment without audio if the audio playlist has moved past it', async () => {
+      respondWithAudio(10, 3, 20, 3);
+
+      await client.initialize();
+      await client.play();
+      client.onReadyForSegments();
+
+      await waitFor(() => received.length === 1);
+
+      const segment = new Uint8Array(received[0]);
+
+      expect(readBoxes(segment).map((box) => box.type)).toEqual([
+        'moof',
+        'mdat',
+      ]);
+      expect(trackIds(segment)).toEqual([
+        1,
+      ]);
+    });
+
+    it('can be told to play only the video', async () => {
+      client.ENABLE_AUDIO = false;
+      respondWithAudio(10, 3, 10, 3);
+
+      await client.initialize();
+
+      const { mimeCodec, moov } = await client.play();
+
+      // The audio codec is no longer announced, since it will not be there
+      expect(mimeCodec).toBe('video/mp4; codecs="avc1.64001e"');
+      expect(readBoxes(moov, readBoxes(moov)[1].start + 8, readBoxes(moov)[1].end).filter((box) => box.type === 'trak')).toHaveLength(1);
+
+      client.onReadyForSegments();
+
+      await waitFor(() => received.length === 1);
+
+      expect(trackIds(new Uint8Array(received[0]))).toEqual([
+        1,
+      ]);
+      expect(requested.filter((url) => url.includes('audio') || url.includes('aseg') || url.includes('ainit'))).toEqual([]);
+    });
+
+    it('derives both codecs from the init segments when the master has no CODECS', async () => {
+      respondWithAudio(10, 3, 10, 3);
+      respond('index.m3u8', ok(MASTER_WITH_AUDIO.replace('CODECS="avc1.64001e,mp4a.40.2",', '')));
+
+      await client.initialize();
+
+      const { mimeCodec } = await client.play();
+
+      expect(mimeCodec).toBe('video/mp4; codecs="avc1.4d0029,mp4a.40.2"');
+    });
+
+    it('fails to play if the audio playlist cannot be fetched', async () => {
+      respondWithAudio(10, 3, 10, 3);
+      respond('audio_stream.m3u8?session=abc', {
+        ok: false,
+        status: 404,
+      });
+
+      await client.initialize();
+
+      await expect(client.play()).rejects.toThrow(/404/);
+    });
   });
 
   it('requires an hls stream configuration', () => {

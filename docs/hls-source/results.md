@@ -58,8 +58,21 @@ Manual, headless Google Chrome 159 against the demo (dist build served by `yarn 
 
 - A CLSP (MQTT) stream in a browser. No CLSP server was available. The CLSP path changed only from `clspClient.conduit` to `this.transport` (the same object), and the CLSP `StreamConfiguration` tests pass.
 - Switching browser tabs away and back (hidden-tab path).
-- Other HLS servers, and streams with audio or several variants. Not supported: audio, LL-HLS parts, adaptive bitrate, MPEG-TS, DVR/seek.
+- Other HLS servers, and streams with several variants. Not supported: LL-HLS parts, adaptive bitrate, MPEG-TS, DVR/seek.
 - The existing wdio end-to-end tests were not run or extended.
+
+## Audio (added afterwards)
+
+mediamtx publishes audio as a separate rendition (`#EXT-X-MEDIA:TYPE=AUDIO` with its own playlist, init segment and segments), with the same media sequence numbers and durations as the video.  The player has one SourceBuffer, so rather than add a second one, the two streams are combined in the browser:
+
+- `src/js/iov/Source/mp4Merge.js` (new): merges the video and audio init segments into one `moov` with two tracks.  Both source tracks are numbered 1, so the audio track is renumbered (`tkhd`, `trex`, `mvhd` next track id) and so is every audio segment (`tfhd`).  Timestamps are not changed.
+- `hlsPlaylist.js`: parses `EXT-X-MEDIA`, `selectAudioRendition` (matches the variant's `AUDIO` group, prefers DEFAULT, then AUTOSELECT, then the first), AAC codec fallback.
+- `HlsClient.js`: fetches both playlists and both init segments, and for each video segment appends the audio segment with the same sequence number right after it.  A video segment is only used once the audio playlist has it (the two playlists are not updated at the same instant), and is played without audio if the audio playlist has already moved past it.  `ENABLE_AUDIO = false` plays only the video (the audio codec is then removed from the announced codecs).
+- No changes to `IovPlayer`, `MSEWrapper` or `SourceBuffer`.  `Iov` still sets `muted = true`, so the page has to unmute (see the README).
+
+Verified (headless Chrome 159, `http://10.43.212.130:8888/rtplive/testpattern/index.m3u8`, 640x360 H.264 + AAC, 1.2 s segments): 28 s of playback with 0 stalls and 0 seeks, no console errors, every request 200 (audio and video in pairs), and the decoded audio byte count (`webkitAudioDecodedByteCount`) and decoded frames grew steadily with time.  For the same sequence number, the server's audio and video segments start within about 20 ms of each other (one AAC frame), on the same clock.
+
+Not verified: that the audio is audibly in sync (there was no way to listen), unmuting, an audio rendition in a different codec than AAC, and servers whose audio and video segments are not cut together.
 
 ## Known follow-ups
 

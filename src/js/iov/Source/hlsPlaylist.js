@@ -56,7 +56,10 @@ export function resolveUri (uri, baseUrl) {
  *
  * @returns {{
  *   isMaster: boolean,
- *   variants: { uri: string, bandwidth: number, codecs: string|null, resolution: string|null }[],
+ *   variants: object[],
+ *     each: { uri, bandwidth, codecs, resolution, audioGroup }
+ *   mediaRenditions: object[],
+ *     each: { type, groupId, name, uri, isDefault, isAutoSelect, language }
  *   targetDuration: number|null,
  *   mediaSequence: number,
  *   mapUri: string|null,
@@ -72,6 +75,7 @@ export function parsePlaylist (text, baseUrl) {
   const playlist = {
     isMaster: false,
     variants: [],
+    mediaRenditions: [],
     targetDuration: null,
     mediaSequence: 0,
     mapUri: null,
@@ -105,7 +109,25 @@ export function parsePlaylist (text, baseUrl) {
             bandwidth: parseInt(attributes.BANDWIDTH, 10) || 0,
             codecs: attributes.CODECS || null,
             resolution: attributes.RESOLUTION || null,
+            audioGroup: attributes.AUDIO || null,
           };
+          break;
+        }
+        case '#EXT-X-MEDIA': {
+          const attributes = parseAttributes(value);
+
+          playlist.isMaster = true;
+          playlist.mediaRenditions.push({
+            type: attributes.TYPE || null,
+            groupId: attributes['GROUP-ID'] || null,
+            name: attributes.NAME || null,
+            uri: attributes.URI
+              ? resolveUri(attributes.URI, baseUrl)
+              : null,
+            isDefault: attributes.DEFAULT === 'YES',
+            isAutoSelect: attributes.AUTOSELECT === 'YES',
+            language: attributes.LANGUAGE || null,
+          });
           break;
         }
         case '#EXT-X-TARGETDURATION':
@@ -192,6 +214,36 @@ export function selectVariant (variants) {
 }
 
 /**
+ * Choose the audio rendition to play for a variant of a master playlist.  Only
+ * a rendition that has its own playlist (`URI`) can be played separately.  The
+ * default rendition is preferred, then an autoselect one, then the first.
+ *
+ * @param {object[]} mediaRenditions
+ *   `playlist.mediaRenditions` from `parsePlaylist`
+ * @param {object} variant
+ *   The variant from `selectVariant`
+ *
+ * @returns {object|null}
+ *   null if the variant has no separate audio
+ */
+export function selectAudioRendition (mediaRenditions, variant) {
+  if (!variant || !variant.audioGroup) {
+    return null;
+  }
+
+  const candidates = mediaRenditions.filter((rendition) => {
+    return rendition.type === 'AUDIO' &&
+      rendition.groupId === variant.audioGroup &&
+      rendition.uri;
+  });
+
+  return candidates.find((rendition) => rendition.isDefault) ||
+    candidates.find((rendition) => rendition.isAutoSelect) ||
+    candidates[0] ||
+    null;
+}
+
+/**
  * Find the codec string of the AVC (H.264) track in an fMP4 init segment by
  * reading its `avcC` box, e.g. `avc1.4d0029`.  This is only a fallback for when
  * the master playlist does not declare `CODECS`.
@@ -214,6 +266,31 @@ export function getAvcCodecFromInitSegment (initSegment) {
       const hex = (byte) => byte.toString(16).padStart(2, '0');
 
       return `avc1.${hex(initSegment[i + 5])}${hex(initSegment[i + 6])}${hex(initSegment[i + 7])}`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Whether an fMP4 init segment has an AAC track.  This is only a fallback for
+ * when the master playlist does not declare `CODECS`; without parsing the
+ * `esds` box, AAC-LC is assumed.
+ *
+ * @param {Uint8Array} initSegment
+ *
+ * @returns {string|null}
+ *   `mp4a.40.2`, or null if there is no mp4a box
+ */
+export function getAacCodecFromInitSegment (initSegment) {
+  for (let i = 4; i + 4 <= initSegment.length; i++) {
+    if (
+      initSegment[i] === 0x6d && // m
+      initSegment[i + 1] === 0x70 && // p
+      initSegment[i + 2] === 0x34 && // 4
+      initSegment[i + 3] === 0x61 // a
+    ) {
+      return 'mp4a.40.2';
     }
   }
 

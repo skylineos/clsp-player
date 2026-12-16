@@ -4,10 +4,17 @@ import Conduit from '../../ClspClient/Conduit/Conduit';
 import StreamConfiguration from '../StreamConfiguration';
 import {
   buildMimeCodec,
+  getAacCodecFromInitSegment,
   getAvcCodecFromInitSegment,
   parsePlaylist,
+  selectAudioRendition,
   selectVariant,
 } from './hlsPlaylist';
+import {
+  concatSegments,
+  mergeInitSegments,
+  retargetTrackId,
+} from './mp4Merge';
 
 const DEFAULT_REQUEST_TIMEOUT_SECONDS = 15;
 const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
@@ -34,6 +41,33 @@ class HttpError extends Error {
 }
 
 class StalledError extends Error {}
+
+const AUDIO_CODEC_PREFIXES = [
+  'mp4a',
+  'opus',
+  'ac-3',
+  'ec-3',
+  'flac',
+];
+
+/**
+ * @param {string|null} codecs
+ *   e.g. `avc1.64001e,mp4a.40.2`
+ *
+ * @returns {string|null}
+ *   the codecs without the audio ones, e.g. `avc1.64001e`
+ */
+function removeAudioCodecs (codecs) {
+  if (!codecs) {
+    return codecs;
+  }
+
+  return codecs
+    .split(',')
+    .map((codec) => codec.trim())
+    .filter((codec) => !AUDIO_CODEC_PREFIXES.some((prefix) => codec.startsWith(prefix)))
+    .join(',');
+}
 
 /**
  * Receives fMP4 segments from an HLS source (e.g. a mediamtx server) rather
@@ -72,6 +106,11 @@ export default class HlsClient extends EventEmitter {
   streamConfiguration = null;
 
   mediaPlaylistUrl = null;
+  // Only if the audio is its own rendition, with its own playlist
+  audioPlaylistUrl = null;
+  // The number of the audio track in the init segment that is given to the
+  // SourceBuffer, which the audio segments have to be given too
+  audioTrackId = null;
   codecs = null;
 
   isPlaying = false;
@@ -88,6 +127,8 @@ export default class HlsClient extends EventEmitter {
   FAILURE_DELAY = DEFAULT_FAILURE_DELAY_SECONDS;
   STALL_TARGET_DURATIONS = DEFAULT_STALL_TARGET_DURATIONS;
   START_SEGMENT_COUNT = DEFAULT_START_SEGMENT_COUNT;
+  // Set to false to play only the video of a stream that also has audio
+  ENABLE_AUDIO = true;
   // Seconds.  By default, derived from the playlist's target duration.  These
   // can be overridden, for example in tests.
   POLL_INTERVAL = null;
@@ -167,11 +208,25 @@ export default class HlsClient extends EventEmitter {
       const { text, url } = await this.#fetchText(entryUrl);
       const playlist = parsePlaylist(text, url);
 
+      this.audioPlaylistUrl = null;
+
       if (playlist.isMaster) {
         const variant = selectVariant(playlist.variants);
+        const audioRendition = this.ENABLE_AUDIO
+          ? selectAudioRendition(playlist.mediaRenditions, variant)
+          : null;
 
         this.mediaPlaylistUrl = variant.uri;
+        this.audioPlaylistUrl = audioRendition
+          ? audioRendition.uri
+          : null;
         this.codecs = variant.codecs;
+
+        // The variant's codecs include those of its audio group, which the
+        // SourceBuffer must not expect if the audio is not going to be played
+        if (variant.audioGroup && !this.audioPlaylistUrl) {
+          this.codecs = removeAudioCodecs(variant.codecs);
+        }
       }
       else {
         this.mediaPlaylistUrl = url;
@@ -209,26 +264,41 @@ export default class HlsClient extends EventEmitter {
     }
 
     try {
-      const { text, url } = await this.#fetchText(this.mediaPlaylistUrl);
-      const playlist = parsePlaylist(text, url);
+      const playlists = await this.#fetchPlaylists();
 
-      if (playlist.isMaster) {
-        throw new Error('Expected a media playlist, but got a master playlist');
+      this.targetDuration = playlists.video.targetDuration || DEFAULT_FALLBACK_TARGET_DURATION_SECONDS;
+
+      const [
+        videoInit,
+        audioInit,
+      ] = await Promise.all([
+        this.#fetchBytes(playlists.video.mapUri),
+        playlists.audio
+          ? this.#fetchBytes(playlists.audio.mapUri)
+          : null,
+      ]);
+
+      let moov = videoInit;
+      let codecs = this.codecs || getAvcCodecFromInitSegment(videoInit);
+
+      this.audioTrackId = null;
+
+      if (audioInit) {
+        // The audio is separate from the video, so it is combined into one
+        // init segment, with both tracks, for the one SourceBuffer
+        const merged = mergeInitSegments(videoInit, audioInit);
+
+        moov = merged.init;
+        this.audioTrackId = merged.audioTrackId;
+
+        if (!this.codecs) {
+          const audioCodec = getAacCodecFromInitSegment(audioInit);
+
+          codecs = codecs && audioCodec
+            ? `${codecs},${audioCodec}`
+            : null;
+        }
       }
-
-      if (!playlist.mapUri) {
-        throw new Error('The media playlist has no #EXT-X-MAP init segment, so it cannot be played as fMP4');
-      }
-
-      if (playlist.segments.length === 0) {
-        throw new Error('The media playlist has no segments yet');
-      }
-
-      this.targetDuration = playlist.targetDuration || DEFAULT_FALLBACK_TARGET_DURATION_SECONDS;
-
-      const moov = await this.#fetchBytes(playlist.mapUri);
-
-      const codecs = this.codecs || getAvcCodecFromInitSegment(moov);
 
       if (!codecs) {
         throw new Error('Unable to determine the codec of the stream.  The master playlist has no CODECS and the init segment has no avcC box');
@@ -239,7 +309,7 @@ export default class HlsClient extends EventEmitter {
       this.pendingSegments = [];
       this.nextSequence = null;
 
-      this.#schedulePoll(0, playlist, 0);
+      this.#schedulePoll(0, playlists, 0);
 
       return {
         mimeCodec: buildMimeCodec(codecs),
@@ -288,6 +358,48 @@ export default class HlsClient extends EventEmitter {
   segmentUsed () {}
 
   /**
+   * Fetch and check the media playlist of the video, and of the audio if it is
+   * a separate rendition.
+   *
+   * @returns {Promise<{ video: object, audio: object|null }>}
+   */
+  async #fetchPlaylists () {
+    const [
+      video,
+      audio,
+    ] = await Promise.all([
+      this.#fetchMediaPlaylist(this.mediaPlaylistUrl, 'video'),
+      this.audioPlaylistUrl
+        ? this.#fetchMediaPlaylist(this.audioPlaylistUrl, 'audio')
+        : null,
+    ]);
+
+    return {
+      video,
+      audio,
+    };
+  }
+
+  async #fetchMediaPlaylist (playlistUrl, description) {
+    const { text, url } = await this.#fetchText(playlistUrl);
+    const playlist = parsePlaylist(text, url);
+
+    if (playlist.isMaster) {
+      throw new Error(`Expected a media playlist for the ${description}, but got a master playlist`);
+    }
+
+    if (!playlist.mapUri) {
+      throw new Error(`The ${description} media playlist has no #EXT-X-MAP init segment, so it cannot be played as fMP4`);
+    }
+
+    if (playlist.segments.length === 0) {
+      throw new Error(`The ${description} media playlist has no segments yet`);
+    }
+
+    return playlist;
+  }
+
+  /**
    * Fail after a delay.
    *
    * The IovPlayerCollection retries a failed initialize / play right away, up
@@ -308,24 +420,25 @@ export default class HlsClient extends EventEmitter {
    * Schedule the next iteration of the polling loop
    *
    * @param {number} delaySeconds
-   * @param {object|null} playlist
-   *   if given, it is processed instead of fetching one
+   * @param {object|null} playlists
+   *   if given, the video and audio playlists to process instead of fetching
+   *   them
    * @param {number} failures
    *   the number of consecutive failures so far
    * @param {number} lastAdvancedAt
    *   when (ms) the last new segment was received, for stall detection
    */
-  #schedulePoll (delaySeconds, playlist = null, failures = 0, lastAdvancedAt = Date.now()) {
+  #schedulePoll (delaySeconds, playlists = null, failures = 0, lastAdvancedAt = Date.now()) {
     if (!this.isPlaying) {
       return;
     }
 
     this.pollTimeout = setTimeout(() => {
-      this.#poll(playlist, failures, lastAdvancedAt);
+      this.#poll(playlists, failures, lastAdvancedAt);
     }, delaySeconds * 1000);
   }
 
-  async #poll (initialPlaylist, failures, lastAdvancedAt) {
+  async #poll (initialPlaylists, failures, lastAdvancedAt) {
     if (!this.isPlaying || this.isDestroyed) {
       return;
     }
@@ -333,24 +446,16 @@ export default class HlsClient extends EventEmitter {
     const signal = this.abortController.signal;
 
     try {
-      let playlist = initialPlaylist;
+      const playlists = initialPlaylists || await this.#fetchPlaylists();
 
-      if (!playlist) {
-        const { text, url } = await this.#fetchText(this.mediaPlaylistUrl);
-
-        playlist = parsePlaylist(text, url);
-      }
-
-      const segments = this.#selectSegments(playlist);
-
-      for (const segment of segments) {
-        const payloadBytes = await this.#fetchBytes(segment.uri);
+      for (const segment of this.#selectSegments(playlists)) {
+        const payloadBytes = await this.#fetchSegment(segment);
 
         if (!this.isPlaying || signal.aborted) {
           return;
         }
 
-        this.nextSequence = segment.sequence + 1;
+        this.nextSequence = segment.video.sequence + 1;
         lastAdvancedAt = Date.now();
 
         this.#deliver(payloadBytes);
@@ -398,16 +503,37 @@ export default class HlsClient extends EventEmitter {
   }
 
   /**
-   * Decide which of the playlist's segments still need to be fetched.
+   * Decide which segments still need to be fetched.
+   *
+   * @returns {{ video: object, audio: object|null }[]}
+   *   The video segments, with the audio segment that covers the same time (the
+   *   one with the same sequence number) if the audio is a separate rendition
    */
-  #selectSegments (playlist) {
-    const { segments } = playlist;
+  #selectSegments (playlists) {
+    const audioSegments = playlists.audio
+      ? playlists.audio.segments
+      : null;
+
+    // The audio and video playlists are not updated at the same moment.  A
+    // video segment can be used once the audio that goes with it is available,
+    // so those that the audio has not caught up with are left for the next poll.
+    const segments = playlists.video.segments
+      .filter((segment) => {
+        return !audioSegments || segment.sequence <= audioSegments[audioSegments.length - 1].sequence;
+      })
+      .map((segment) => ({
+        video: segment,
+        audio: audioSegments
+          ? audioSegments.find((audioSegment) => audioSegment.sequence === segment.sequence) || null
+          : null,
+      }));
 
     if (segments.length === 0) {
       return [];
     }
 
-    const newest = segments[segments.length - 1];
+    const oldest = segments[0].video.sequence;
+    const newest = segments[segments.length - 1].video.sequence;
 
     // First poll: start near the live edge
     if (this.nextSequence === null) {
@@ -415,15 +541,45 @@ export default class HlsClient extends EventEmitter {
     }
 
     // The source restarted its numbering, or we fell behind the window
-    if (this.nextSequence < segments[0].sequence || this.nextSequence > newest.sequence + 1) {
-      this.logger.warn(`Segment ${this.nextSequence} is not in the playlist (${segments[0].sequence}-${newest.sequence}), jumping to the live edge`);
+    if (this.nextSequence < oldest || this.nextSequence > newest + 1) {
+      this.logger.warn(`Segment ${this.nextSequence} is not in the playlist (${oldest}-${newest}), jumping to the live edge`);
 
       return [
-        newest,
+        segments[segments.length - 1],
       ];
     }
 
-    return segments.filter((segment) => segment.sequence >= this.nextSequence);
+    return segments.filter((segment) => segment.video.sequence >= this.nextSequence);
+  }
+
+  /**
+   * Fetch a video segment, and its audio segment if there is one, which is put
+   * right after it, as a single segment for the SourceBuffer.
+   */
+  async #fetchSegment (segment) {
+    if (this.audioTrackId === null) {
+      return this.#fetchBytes(segment.video.uri);
+    }
+
+    if (!segment.audio) {
+      // The audio playlist has moved past this video segment
+      this.logger.warn(`There is no audio for segment ${segment.video.sequence}, playing it without`);
+
+      return this.#fetchBytes(segment.video.uri);
+    }
+
+    const [
+      video,
+      audio,
+    ] = await Promise.all([
+      this.#fetchBytes(segment.video.uri),
+      this.#fetchBytes(segment.audio.uri),
+    ]);
+
+    return concatSegments([
+      video,
+      retargetTrackId(audio, this.audioTrackId),
+    ]);
   }
 
   #deliver (payloadBytes) {
