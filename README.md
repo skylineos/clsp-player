@@ -13,6 +13,10 @@ An html5 CLSP video player.  CLSP is a proprietary near-real-time video streamin
   - [Tokenization](#tokenization)
     - [JWT](#jwt)
   - [Default Port](#default-port)
+- [HLS (fMP4) Streams](#hls-fmp4-streams)
+  - [Requirements](#requirements)
+  - [Audio](#audio)
+  - [Behavior](#behavior)
 - [Installation](#installation)
   - [Via Yarn](#via-yarn)
   - [Via NPM](#via-npm)
@@ -94,6 +98,40 @@ The token is created by the stream manager. A shared secret exists between the s
 
 *Note* that many Skyline SFS production LTS deployments use a default port of `9001`.  To accomodate for this, you do not necessarilly need to append the port `9001` to every `clsp` url.  You can use the utility method `utils.setDefaultStreamPort`, which is documented below.
 
+
+## HLS (fMP4) Streams
+
+In addition to CLSP streams, the player can play a live HLS stream that is made of fragmented MP4 (fMP4 / CMAF) segments, for example from a [mediamtx](https://github.com/bluenviron/mediamtx) server.  Pass an `http://` or `https://` url where you would pass a `clsp://` url:
+
+`http://mediamtx-host:8888/frontyard/`
+
+If the url does not end in `.m3u8`, `index.m3u8` is appended to its path.  A url to a playlist, such as `https://example.com/live/cam1/index.m3u8`, is used as is.  The query string is kept.
+
+```js
+await iov.changeSrc('http://mediamtx-host:8888/frontyard/');
+```
+
+### Requirements
+
+* H.264 video in fMP4 segments, announced with `#EXT-X-MAP`.  MPEG-TS segments are not supported.
+* A single video rendition.  With multiple variants in a master playlist, the one with the highest bandwidth is played, and there is no adaptive bitrate switching.
+* The server must allow the page's origin via CORS (`Access-Control-Allow-Origin`).  The player makes plain `GET` requests without cookies, so a server that tracks sessions must be able to do so without them.  mediamtx does this by adding a `session` query parameter to the urls in its playlists, which the player preserves.
+* The player (re)starts at the entry playlist, since that is where such a session begins.
+
+### Audio
+
+Audio is played if the stream has it, either muxed into the video segments, or as a separate audio rendition (`#EXT-X-MEDIA:TYPE=AUDIO`), which is how mediamtx publishes it.  A separate audio rendition must be fMP4 too (e.g. AAC), and its segments must have the same media sequence numbers as the video segments, which is the case when the server cuts them together.  If there are several audio renditions in the variant's group, the default one is played.
+
+* **The video element is muted.**  The player mutes it, as browsers only allow muted video to autoplay.  To hear the audio, unmute it, which browsers only allow after the user has interacted with the page, e.g. `videoElement.muted = false` in a click handler.
+* The video and audio are combined into a single stream in the browser (so that one `SourceBuffer` plays both), without changing their timestamps.
+* To play only the video of a stream that has audio, set `ENABLE_AUDIO = false` on the `HlsClient` before it plays.
+
+### Behavior
+
+* Playback starts with the 3 newest segments (to leave a cushion against late segments), and the playlist is polled for new segments about every half of its target duration.
+* The number of segments is configurable per `Iov`: `iovCollection.create({ videoElementId, hlsBufferSegments: 4 })`.  More segments are more resilient to late segments, fewer reduce the delay behind live.  The default is 3.
+* Segments are several seconds long, so the delay behind the live stream is at least a couple of segments, typically 8-12 seconds.  Low latency HLS (`EXT-X-PART`) is not supported.
+* If the player falls behind the playlist, it jumps to the newest segment.  If the playlist can't be fetched repeatedly, the session is gone (`401`/`403`/`404`), or the playlist stops advancing, the player is recreated, the same as when a CLSP connection is lost.
 
 ## Installation
 

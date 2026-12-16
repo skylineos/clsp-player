@@ -44,6 +44,9 @@ export default class IovPlayerCollection extends EventEmitter {
     this.mostRecentlyPlayedId = null;
     this.mostRecentlyAddedId = null;
 
+    // Segments of buffer for HLS sources.  null means the HlsClient's default.
+    this.hlsBufferSegments = null;
+
     this.totalPlayersAdded = 0;
     this.pendingRemoval = {};
   }
@@ -101,6 +104,8 @@ export default class IovPlayerCollection extends EventEmitter {
     );
 
     iovPlayer.setStreamConfiguration(streamConfiguration);
+
+    iovPlayer.hlsBufferSegments = this.hlsBufferSegments;
 
     // Tell the IOV to start tearing it all down...
     iovPlayer.on(IovPlayer.events.IFRAME_DESTROYED_EXTERNALLY, () => {
