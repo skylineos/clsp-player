@@ -1,0 +1,30 @@
+# Build and run the CLSP Player demos behind nginx.
+#
+#   docker compose up -d --build        # build + start, http://localhost:8080
+#   CLSP_PLAYER_PORT=9000 docker compose up -d
+#
+# Settings can also go in a .env file next to this one.
+
+services:
+  clsp-player:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${CLSP_PLAYER_IMAGE:-clsp-player}:${CLSP_PLAYER_TAG:-local}
+    container_name: ${CLSP_PLAYER_CONTAINER_NAME:-clsp-player}
+    restart: unless-stopped
+    ports:
+      # host port : container port (nginx listens on 8080, unprivileged)
+      - "${CLSP_PLAYER_BIND:-0.0.0.0}:${CLSP_PLAYER_PORT:-8080}:8080"
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      # Override the nginx site config without rebuilding
+      - ${CLSP_PLAYER_NGINX_CONF:-./docker/nginx.conf}:/etc/nginx/conf.d/default.conf:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

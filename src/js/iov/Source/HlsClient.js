@@ -26,8 +26,9 @@ const DEFAULT_MIN_POLL_INTERVAL_SECONDS = 0.5;
 const DEFAULT_FALLBACK_TARGET_DURATION_SECONDS = 4;
 // How many of the newest segments to start with.  Playing only the newest
 // segment leaves no cushion, so playback stalls whenever the next segment
-// arrives a little late.
-const DEFAULT_START_SEGMENT_COUNT = 2;
+// arrives a little late.  Two was too few: with short segments (and a separate
+// audio rendition that has to arrive too) the player was starved of data.
+const DEFAULT_START_SEGMENT_COUNT = 3;
 // If the playlist does not advance for this many target durations, the
 // source is considered stalled.
 const DEFAULT_STALL_TARGET_DURATIONS = 5;
@@ -151,6 +152,21 @@ export default class HlsClient extends EventEmitter {
 
     this.clientId = clientId;
     this.streamConfiguration = streamConfiguration;
+  }
+
+  /**
+   * Set how many of the newest segments to start with, which is also the
+   * cushion (in segments) kept against late segments.  More is more resilient
+   * and has a longer delay behind live.
+   *
+   * @param {number} count
+   */
+  setBufferSegments (count) {
+    if (!Number.isInteger(count) || count < 1) {
+      throw new Error(`hlsBufferSegments must be a whole number of segments, 1 or greater, but got ${count}`);
+    }
+
+    this.START_SEGMENT_COUNT = count;
   }
 
   get pollIntervalSeconds () {

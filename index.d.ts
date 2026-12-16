@@ -80,6 +80,12 @@ interface IovCreateConfig {
   videoElement: HTMLElement,
   containerElementId: string,
   containerElement: HTMLElement,
+  /**
+   * Only for HLS (`http://` / `https://`) sources: how many of the newest
+   * segments to start with, which is the buffer against late segments and also
+   * the delay behind live.  More is more resilient.  Defaults to 3.
+   */
+  hlsBufferSegments?: number,
 }
 
 /**

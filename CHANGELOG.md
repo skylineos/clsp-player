@@ -41,6 +41,7 @@
 
 * add support for HLS (fMP4) sources, such as mediamtx, by passing an `http://` or `https://` url
 * HLS sources play audio, whether it is muxed into the segments or a separate audio rendition (as mediamtx publishes it).  The video element is still muted by default.
+* HLS sources start with 3 segments of buffer instead of 2, since short segments (and a separate audio rendition) starved the player of video and audio.  It is configurable with the `hlsBufferSegments` option of `IovCollection.create`
 * `MSEWrapper` finds the `mfhd` of each fragment rather than assuming it starts at byte 20, so fragments preceded by other boxes such as `styp` are no longer corrupted
 
 ### v0.26.1 - 2026-11-19 - Recommended

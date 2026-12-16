@@ -128,7 +128,8 @@ Audio is played if the stream has it, either muxed into the video segments, or a
 
 ### Behavior
 
-* Playback starts with the two newest segments (to leave a cushion against late segments), and the playlist is polled for new segments about every half of its target duration.
+* Playback starts with the 3 newest segments (to leave a cushion against late segments), and the playlist is polled for new segments about every half of its target duration.
+* The number of segments is configurable per `Iov`: `iovCollection.create({ videoElementId, hlsBufferSegments: 4 })`.  More segments are more resilient to late segments, fewer reduce the delay behind live.  The default is 3.
 * Segments are several seconds long, so the delay behind the live stream is at least a couple of segments, typically 8-12 seconds.  Low latency HLS (`EXT-X-PART`) is not supported.
 * If the player falls behind the playlist, it jumps to the newest segment.  If the playlist can't be fetched repeatedly, the session is gone (`401`/`403`/`404`), or the playlist stops advancing, the player is recreated, the same as when a CLSP connection is lost.
 

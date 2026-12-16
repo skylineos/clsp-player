@@ -194,12 +194,32 @@ describe('HlsClient', () => {
     ]);
   });
 
-  it('uses 2 segments as the default start', () => {
+  it('uses 3 segments as the default start', () => {
     expect(HlsClient.factory(
       'test',
       'client-id',
       StreamConfiguration.fromUrl(`${BASE}/`),
-    ).START_SEGMENT_COUNT).toBe(2);
+    ).START_SEGMENT_COUNT).toBe(3);
+  });
+
+  it('can be given the number of buffer segments, which must be a whole number of 1 or more', () => {
+    client.setBufferSegments(4);
+    expect(client.START_SEGMENT_COUNT).toBe(4);
+    expect(client.liveEdgeOffsetSeconds).toBe(client.targetDuration * 4);
+    expect(client.driftThresholdSeconds).toBe(client.targetDuration * 6);
+
+    [
+      0,
+      -1,
+      2.5,
+      NaN,
+      Infinity,
+      '3',
+      null,
+      undefined,
+    ].forEach((invalid) => {
+      expect(() => client.setBufferSegments(invalid)).toThrow('hlsBufferSegments');
+    });
   });
 
   it('emits segments immediately once ready, only once each, in order', async () => {

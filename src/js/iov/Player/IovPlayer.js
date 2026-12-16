@@ -125,6 +125,8 @@ export default class IovPlayer extends EventEmitter {
   ENABLE_METRICS = DEFAULT_ENABLE_METRICS;
   SEGMENT_INTERVAL_SAMPLE_SIZE = DEFAULT_SEGMENT_INTERVAL_SAMPLE_SIZE;
   DRIFT_CORRECTION_CONSTANT = DEFAULT_DRIFT_CORRECTION_CONSTANT;
+  // Segments of buffer for HLS sources.  null means the HlsClient's default.
+  hlsBufferSegments = null;
 
   /**
    * @private
@@ -216,6 +218,10 @@ export default class IovPlayer extends EventEmitter {
           this.clientId,
           this.streamConfiguration,
         );
+
+        if (this.hlsBufferSegments !== null && this.hlsBufferSegments !== undefined) {
+          this.clspClient.setBufferSegments(this.hlsBufferSegments);
+        }
 
         this.transport = this.clspClient;
       }
