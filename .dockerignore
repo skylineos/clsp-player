@@ -1,0 +1,16 @@
+.git
+.github
+.agents
+.vscode
+node_modules
+dist
+docs
+test
+Dockerfile
+.dockerignore
+docker-compose*.yml
+*.local.artifacts
+yarn-error.log
+.eslintcache
+.env
+.env*
