@@ -1,83 +1,16 @@
-# Same as vp-pipeline main.yml: branch pipelines only, so a push to a branch
-# with an open MR doesn't start a duplicate merge-request pipeline.
-workflow:
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      when: never
-    - when: always
-
 include:
   - project: skyline-platform/devops/vp-pipeline
     ref: master
     file: stages/analysis.yml
   - project: skyline-platform/devops/vp-pipeline
     ref: master
-    file: stages/test.yml
-  - project: skyline-platform/devops/vp-pipeline
-    ref: master
-    file: stages/package.yml
-  - project: skyline-platform/devops/vp-pipeline
-    ref: master
     file: stages/post.yml
-  - project: skyline-platform/devops/vp-pipeline
-    ref: master
-    file: stages/release.yml
-  # vp-pipeline requires build.yml to be included last
-  - project: skyline-platform/devops/vp-pipeline
-    ref: master
-    file: stages/build.yml
 
 stages:
   - analysis
-  - build
-  - test
-  - package
-  - release
   - post
-
-# Docker images published by vp-pipeline (registry: $CI_REGISTRY_IMAGE):
-#   feature branch -> /branches:<branch>   (image_feature_branch)
-#   develop        -> :canary + scanning   (image_canary, container_scanning)
-#   master         -> :latest              (image_latest)
-#   tag            -> :<tag without v>     (image_tagged)
-# Release (vp-pipeline): a push to master creates a GitLab Release and a CalVer
-# tag (YY.MM.N); that tag's pipeline then publishes the :YY.MM.N image.
 
 # DISABLE UNUSED JOBS
 code_quality:
   rules:
     - when: never
-
-# Jest unit tests. vp-pipeline's .unit_tests template supplies the stage and
-# rules (skipped on tags, or when TEST_DISABLED is 'true'); the script is ours.
-# The package jobs for develop/master wait for this to pass before publishing.
-unit_tests:
-  extends: .unit_tests
-  image: node:22-alpine
-  needs: []
-  variables:
-    # chromedriver is only for the wdio e2e tests; skip its download
-    CHROMEDRIVER_SKIP_DOWNLOAD: "true"
-  cache:
-    key:
-      files:
-        - yarn.lock
-    paths:
-      - node_modules/
-  script:
-    - yarn install --frozen-lockfile
-    - >-
-      yarn jest --ci
-      --coverageReporters=text-summary
-      --coverageReporters=cobertura
-      --coverageReporters=lcov
-  coverage: '/Lines\s*:\s*(\d+(?:\.\d+)?)%/'
-  artifacts:
-    when: always
-    expire_in: 30 days
-    paths:
-      - test/jest/coverage/lcov-report/
-    reports:
-      coverage_report:
-        coverage_format: cobertura
-        path: test/jest/coverage/cobertura-coverage.xml

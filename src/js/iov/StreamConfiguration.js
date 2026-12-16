@@ -3,16 +3,11 @@ import URL from 'url';
 import utils from '../utils/utils';
 
 export default class StreamConfiguration {
-  static SOURCE_TYPES = {
-    CLSP: 'clsp',
-    HLS: 'hls',
-  };
-
   static factory (
-    streamName, host, port, useSSL, tokenConfig, sourceOptions,
+    streamName, host, port, useSSL, tokenConfig,
   ) {
     return new StreamConfiguration(
-      streamName, host, port, useSSL, tokenConfig, sourceOptions,
+      streamName, host, port, useSSL, tokenConfig,
     );
   }
 
@@ -28,10 +23,6 @@ export default class StreamConfiguration {
       config.useSSL,
       {
         ...config.tokenConfig,
-      },
-      {
-        sourceType: config.sourceType,
-        playlistUrl: config.playlistUrl,
       },
     );
   }
@@ -53,11 +44,7 @@ export default class StreamConfiguration {
     let b64HashAccessUrl = '';
     let jwt = '';
 
-    parsed.protocol = (parsed.protocol || '').toLowerCase();
-
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return StreamConfiguration.#generateHlsConfigFromParsedUrl(parsed);
-    }
+    parsed.protocol = parsed.protocol.toLowerCase();
 
     // Chrome is the only browser that allows non-http protocols in
     // the anchor tag's href, so change them all to http here so we
@@ -72,7 +59,7 @@ export default class StreamConfiguration {
       defaultPort = utils.getDefaultStreamPort('clsp');
     }
     else {
-      throw new Error('The given source is not a clsp, clsps, http, or https url, and therefore cannot be parsed.');
+      throw new Error('The given source is not a clsp url, and therefore cannot be parsed.');
     }
 
     const paths = parsed.pathname.split('/');
@@ -124,42 +111,6 @@ export default class StreamConfiguration {
     };
   }
 
-  /**
-   * @private
-   *
-   * An http(s) url is an HLS (fMP4) source, e.g. a mediamtx server.  The url
-   * may point at the playlist itself (`.m3u8`) or at the stream's base path, in
-   * which case `index.m3u8` is assumed.  The query string is preserved, since
-   * some servers use it to authorize the playlist request.
-   */
-  static #generateHlsConfigFromParsedUrl (parsed) {
-    const useSSL = parsed.protocol === 'https:';
-    const port = parseInt(parsed.port || (useSSL
-      ? 443
-      : 80));
-    const pathname = parsed.pathname || '/';
-
-    const hasPlaylistName = /\.m3u8$/i.test(pathname);
-    const playlistPath = hasPlaylistName
-      ? pathname
-      : `${pathname.replace(/\/+$/, '')}/index.m3u8`;
-
-    const streamName = playlistPath
-      .replace(/^\/+/, '')
-      .replace(/\/?index\.m3u8$/i, '') ||
-      parsed.hostname;
-
-    return {
-      streamName,
-      host: parsed.hostname,
-      port,
-      useSSL,
-      tokenConfig: {},
-      sourceType: StreamConfiguration.SOURCE_TYPES.HLS,
-      playlistUrl: `${parsed.protocol}//${parsed.hostname}:${port}${playlistPath}${parsed.search || ''}`,
-    };
-  }
-
   static fromUrl (url) {
     const config = StreamConfiguration.generateConfigFromUrl(url);
 
@@ -172,7 +123,6 @@ export default class StreamConfiguration {
     port,
     useSSL,
     tokenConfig = {},
-    sourceOptions = {},
   ) {
     if (!streamName) {
       throw new Error('streamName is required to create a stream configuration.');
@@ -200,22 +150,6 @@ export default class StreamConfiguration {
     this.useSSL = useSSL;
     this.tokenConfig = tokenConfig;
 
-    const {
-      sourceType = StreamConfiguration.SOURCE_TYPES.CLSP,
-      playlistUrl = null,
-    } = sourceOptions || {};
-
-    if (!Object.values(StreamConfiguration.SOURCE_TYPES).includes(sourceType)) {
-      throw new Error(`Unknown sourceType "${sourceType}" given to create a stream configuration.`);
-    }
-
-    if (sourceType === StreamConfiguration.SOURCE_TYPES.HLS && !playlistUrl) {
-      throw new Error('playlistUrl is required to create an HLS stream configuration.');
-    }
-
-    this.sourceType = sourceType;
-    this.playlistUrl = playlistUrl;
-
     this.isDestroyed = false;
     this.isDestroyComplete = false;
   }
@@ -239,32 +173,16 @@ export default class StreamConfiguration {
       tokenConfig: {
         ...this.tokenConfig,
       },
-      sourceType: this.sourceType,
-      playlistUrl: this.playlistUrl,
     };
   }
 
-  get isHls () {
-    return this.sourceType === StreamConfiguration.SOURCE_TYPES.HLS;
-  }
-
   get protocol () {
-    if (this.isHls) {
-      return this.useSSL
-        ? 'https'
-        : 'http';
-    }
-
     return this.useSSL
       ? 'clsps'
       : 'clsp';
   }
 
   get url () {
-    if (this.isHls) {
-      return this.playlistUrl;
-    }
-
     return `${this.protocol}://${this.host}:${this.port}/${this.streamName}`;
   }
 
@@ -280,8 +198,6 @@ export default class StreamConfiguration {
     this.port = null;
     this.useSSL = null;
     this.tokenConfig = null;
-    this.sourceType = null;
-    this.playlistUrl = null;
 
     this.isDestroyComplete = false;
 

@@ -116,10 +116,6 @@ export default class Iov extends EventEmitter {
 
     this.iovPlayerCollection = IovPlayerCollection.factory(`${this.logId}.iovPlayerCollection`);
 
-    // Applies to every IovPlayer the collection creates, including the ones it
-    // recreates after a failure
-    this.iovPlayerCollection.hlsBufferSegments = config.hlsBufferSegments;
-
     // Needed for videojs plugin
     this.iovPlayerCollection.on(IovPlayerCollection.events.FIRST_FRAME_SHOWN, () => {
       this.emit(Iov.events.FIRST_FRAME_SHOWN);

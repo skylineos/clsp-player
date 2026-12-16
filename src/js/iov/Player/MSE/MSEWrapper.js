@@ -14,75 +14,6 @@ import SourceBuffer from './SourceBuffer';
 
 const DEFAULT_APPENDS_WITH_SAME_TIME_END_THRESHOLD = 5;
 
-function readBoxType (bytes, offset) {
-  return String.fromCharCode(
-    bytes[offset],
-    bytes[offset + 1],
-    bytes[offset + 2],
-    bytes[offset + 3],
-  );
-}
-
-function readBoxSize (bytes, offset) {
-  // `>>> 0` keeps the result unsigned
-  return (
-    (bytes[offset] << 24) |
-    (bytes[offset + 1] << 16) |
-    (bytes[offset + 2] << 8) |
-    bytes[offset + 3]
-  ) >>> 0;
-}
-
-/**
- * Find the offset of the sequence number in the `mfhd` box of the first `moof`
- * in the given fragment.  For a fragment that begins with the `moof`, this is
- * always byte 20, but a fragment may be preceded by other boxes (e.g. `styp`).
- *
- * @param {Uint8Array} segment
- *
- * @returns {number}
- *   -1 if there is no moof / mfhd
- */
-export function findMfhdSequenceNumberOffset (segment) {
-  let offset = 0;
-
-  while (offset + 8 <= segment.length) {
-    const size = readBoxSize(segment, offset);
-
-    // 0 (extends to the end of the file) and 1 (64 bit size) are not expected
-    // for fragments, and anything smaller than a header is corrupt
-    if (size < 8) {
-      return -1;
-    }
-
-    if (readBoxType(segment, offset + 4) === 'moof') {
-      const end = Math.min(offset + size, segment.length);
-      let childOffset = offset + 8;
-
-      while (childOffset + 16 <= end) {
-        const childSize = readBoxSize(segment, childOffset);
-
-        if (childSize < 8) {
-          return -1;
-        }
-
-        if (readBoxType(segment, childOffset + 4) === 'mfhd') {
-          // size (4) | 'mfhd' (4) | version and flags (4) | sequence number (4)
-          return childOffset + 12;
-        }
-
-        childOffset += childSize;
-      }
-
-      return -1;
-    }
-
-    offset += size;
-  }
-
-  return -1;
-}
-
 export default class MSEWrapper extends EventEmitter {
   /**
    * Events that are emitted by this MSEWrapper
@@ -158,10 +89,6 @@ export default class MSEWrapper extends EventEmitter {
     this.sourceBuffer = null;
     this.appendsSinceTimeEndUpdated = 0;
 
-    // Optional override of how long a segment can wait in the queue before it
-    // is discarded.  See SourceBuffer.DRIFT_THRESHOLD
-    this.queueAgeLimitSeconds = null;
-
     // @todo @metrics
     // this.metrics = {};
 
@@ -216,10 +143,6 @@ export default class MSEWrapper extends EventEmitter {
       mimeCodec,
       this.mediaSource,
     );
-
-    if (this.queueAgeLimitSeconds) {
-      this.sourceBuffer.DRIFT_THRESHOLD = this.queueAgeLimitSeconds;
-    }
 
     this.metric('sourceBuffer.created', 1);
 
@@ -342,22 +265,10 @@ export default class MSEWrapper extends EventEmitter {
     // requirement may have changed with more recent versions of the
     // browser, but it appears to make the video play a little more
     // smoothly
-    //
-    // The sequence number is normally at byte 20, but the fragment may start
-    // with other boxes, so it is looked up.  If there is no moof, the fragment
-    // is left alone rather than corrupted.
-    const offset = findMfhdSequenceNumberOffset(moof);
-
-    if (offset === -1) {
-      this.logger.warn('Unable to find the mfhd of the video segment, not overwriting its sequence number');
-
-      return moof;
-    }
-
-    moof[offset] = (this.sequenceNumber & 0xFF000000) >> 24;
-    moof[offset + 1] = (this.sequenceNumber & 0x00FF0000) >> 16;
-    moof[offset + 2] = (this.sequenceNumber & 0x0000FF00) >> 8;
-    moof[offset + 3] = this.sequenceNumber & 0xFF;
+    moof[20] = (this.sequenceNumber & 0xFF000000) >> 24;
+    moof[21] = (this.sequenceNumber & 0x00FF0000) >> 16;
+    moof[22] = (this.sequenceNumber & 0x0000FF00) >> 8;
+    moof[23] = this.sequenceNumber & 0xFF;
 
     return moof;
   }
